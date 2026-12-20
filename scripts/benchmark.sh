@@ -1535,6 +1535,29 @@ cmd_matrix() {
         [ -z "${NAME}" ] && continue
         if [ -n "${ONLY}" ] && ! echo ",${ONLY}," | grep -q ",${NAME},"; then continue; fi
         MATCHED=$((MATCHED + 1))
+
+        # EVERY METRIC FROM THE PREVIOUS CONFIG DIES HERE.
+        #
+        # measure_decode / measure_concurrency / measure_speculation each reset
+        # what they own, but a config that never reaches them still reaches
+        # ledger_append: BLOCKED for an unpinned drafter, FAILED during load.
+        # Those calls then write whatever the last config that DID run left
+        # behind.
+        #
+        # Observed 2026-12-20, the first sweep on qwen4-35b-a3b-nvfp4:
+        # spec-dspark12 recorded validity BLOCKED — never launched, no drafter
+        # configured — while carrying decode_toks 31.08, ttft_ms 64.0,
+        # aggregate_toks 110.8 and prefix_reuse_x 3.19. Byte-for-byte the
+        # numbers from spec-ngram-narrow, the previous config. Seven BLOCKED
+        # dspark/dflash rows in a row carried that same borrowed measurement.
+        #
+        # A row that says "we did not measure this" while holding a plausible
+        # measurement is the worst entry this ledger can contain: it survives
+        # as data, reads as a result, and nothing downstream can tell it from
+        # one. Reset before any branch can append.
+        DECODE_TOKS=""; TTFT_MS=""; AGG_MAX=""; PREFIX_REUSE=""
+        PREFIX_HIT_RATE=""; SPEC_DRAFTED=""; SPEC_ACCEPT_RATE=""
+        KV_TOKENS=""; BANDWIDTH=""; VALIDITY=""; VALIDATION_NOTE=""
         # Skip only rows that actually HOLD a measurement. BLOCKED and FAILED
         # record the absence of one — a missing image, an engine that would not
         # start — and those are exactly the rows you return to after fixing the
