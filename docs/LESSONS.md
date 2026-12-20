@@ -336,7 +336,7 @@ free -h                         # buff/cache growing = weights still streaming i
 
 ---
 
-## 16. Model Swap: Qwen3.6-35B-A3B → Qwen3.8-27B NVFP4 (v5.0 — Current; Vision Accepted, Speed Sacrificed)
+## 16. Model Swap: Qwen3.6-35B-A3B → Qwen3.8-27B NVFP4 (v5.0 — superseded by v6.0; Vision Accepted, Speed Sacrificed)
 
 **Previous model:** Qwen/Qwen3.6-35B-A3B-FP8 — MoE (35B total / **3B active** per token), ~53 tok/s measured. This is what `v4.2.1` restores.
 
@@ -1018,6 +1018,171 @@ is not a neutral cost on a box this size).
 
 ---
 
+## 22. The Trade Was Never Necessary — Qwen4-35B-A3B (v6.0)
+
+**66.7 tok/s decode, 135 ms TTFT, 202.3 tok/s aggregate at 8 streams.** Three
+runs × 256 tokens, single stream, idle box. 74.6 GiB resident at `0.65` util.
+On `docs/prompts/agentic-coding.txt` specifically: 55.7 tok/s.
+
+The committed config was the **first one tried**, and the 26-configuration
+sweep that followed failed to beat it — `docs/BENCHMARKS.md` recommends
+"config/models.yml as already committed, no changes".
+
+| | v5.5 (dense 27B) | v6.0 (MoE, 3B active) | |
+|---|---|---|---|
+| Best VALID decode | 23.9 tok/s *(DSpark drafter)* | **66.7 tok/s** | 2.8× |
+| TTFT | 398 ms | **135 ms** | 2.9× |
+| **Decode, speculation off** | **11.2 tok/s** | **34.2 tok/s** | **3.1×** |
+| Aggregate @ 8 streams | 80.2 tok/s | **202.3 tok/s** | 2.5× |
+
+**The `spec-off` row is the one that matters.** No drafter, no MTP, nothing
+guessing ahead on either side — just how fast each model reads its own weights.
+11.2 → 34.2 is the release. Everything else is commentary.
+
+For five releases this project was organised around a trade. v5.0 bought
+native image input and paid ~3× decode for it. v5.2 and v5.3 each spent a
+full benchmark matrix buying part of that back — 15.18 → 19.66 → 23.85 — and
+v4.2.1 sat in the README the whole time as *the fast one, if you can live
+without images*. v6.0 is faster than v4.2.1 **and** multimodal. The trade was
+an artifact of the model, not of the hardware.
+
+### Why it worked, and why it was predictable
+
+Lesson #19 established that decode on this box is bandwidth-bound: fifteen
+serving configurations — attention backends, KV dtypes, utilisation levels —
+all landed within 1% of each other. Nothing in the serving path moves decode.
+The only lever is **bytes read per token**.
+
+A dense 27B must read all 27B parameters every token. It can only beat its own
+ceiling by guessing ahead, which is what the DSpark drafter was for, and the
+ceiling is still there underneath — 12.04 tok/s non-speculative. A 3B-active
+MoE reads a fraction of that and clears the ceiling outright.
+
+So the result required no tuning. **First configuration tried: 66.7 against the
+dense model's hard-won 23.9.** Two full benchmark matrices moved the dense model
+by 8.7 tok/s; changing the architecture moved it by 42.8. When the bottleneck is
+bandwidth, the model is the only real knob.
+
+### The one genuine exception to #19
+
+#19 concluded that nothing in the serving path moves decode. The sweep found a
+case that does, and it is large:
+
+| Config | `speculative_config` | Decode |
+|---|---|---|
+| `baseline` | mtp/3 **+ `index_share_for_mtp_iteration` + `draft_lm_head_quantization: nvfp4`** | **66.7 tok/s** |
+| `spec-mtp3` | mtp/3, plain | 46.4 tok/s |
+
+Same method, same width. **+44% from two JSON fields.** #19's finding holds for
+the things it tested — backends, KV dtype, utilisation — but it was never a law
+covering the whole serving path, and those two fields are the counterexample.
+They look like decoration in the config and they are not; do not strip them to
+"simplify" it.
+
+### What else the sweep settled
+
+- **Draft width 2 vs 3 is a non-question:** 47.1 vs 46.4, inside the acceptance
+  noise. The open comment in `models.yml` is now closed. Keep 3.
+- **Raising `gpu_memory_utilization` makes it slower.** `util-080` measures
+  62.1 against 0.65's 66.7, while holding 3.6M KV tokens versus 2.2M. At 0.65
+  the cache already holds 8.4× what `max_model_len` can use for one sequence,
+  so the extra buys concurrency nobody asked for and costs 4.6 tok/s. Two
+  independent signals that the slack points *down*.
+- **n-gram speculation is structurally dead on this model.** Three of five
+  configs fail to start — `QSA ring capacity 12 must divide the attention block
+  size 2240` — and the two that run accept **0.0%** of 381 and 508 drafted
+  tokens, landing *below* speculation-off. Not a tuning problem: ngram is
+  incompatible with this model's sparse attention. Contrast #19, where ngram
+  was merely a poor choice on the dense 27B; here it cannot work at all.
+- **SGLang remains unusable**, now for a new reason: its pinned image does not
+  recognise `qwen4_moe` at all.
+
+### What is NOT established
+
+Throughput was measured. **Capability was not.** A 3B-active MoE against a 27B
+dense model of similar vintage is exactly where per-token reasoning depth
+could regress, and no benchmark suite has been run here. v5.5's verified
+scores do not transfer and have not been reused. If hard architectural
+reasoning matters to your workload, measure before committing — the vault
+keeps the 27B, so going back is a rename.
+
+### Four checks that were confidently wrong
+
+Every failure in this swap was a check reporting a wrong answer rather than
+staying silent. That is the expensive kind.
+
+1. **The benchmark sweep said it measured 35 configurations and measured
+   almost none.** The skip check grepped the ledger for the config *name*
+   alone, and names like `baseline` and `spec-mtp3` are reused by every model,
+   so 23 of 26 configs matched the previous model's rows and were skipped. The
+   renderer had keyed on `(model, name, overrides)` since the vault work, and
+   the comment above it describes this exact failure — the reasoning never
+   reached the skip check twenty lines below. Fixed.
+
+2. **`check_stack` reported `agent model : }` on a correctly-routed stack.**
+   `agents.defaults.model` is a string in older OpenClaw and an object in
+   newer ones; the reader took the last line, which is the value for a string
+   and the closing brace for an object. It then declared routing broken and
+   pointed away from the config that was actually wrong. Fixed.
+
+3. **The agent reported itself unable to see images, and proposed loading a
+   second vLLM with the old 27B to restore vision.** The model sees fine. Its
+   `imageModel.primary` was still pinned to the model id that stopped being
+   served, so the image tool 404'd and it read that as a missing *capability*
+   rather than a stale *id*. Acting on that advice would have pushed a 121 GiB
+   unified-memory box toward full — and a Spark that fills freezes rather than
+   OOM-killing a process.
+
+4. **BLOCKED rows were recording the previous config's measurement.**
+   `spec-dspark12` wrote `"validity": "BLOCKED"` — never launched, no drafter
+   configured — while carrying `decode_toks: 31.08, ttft_ms: 64.0,
+   aggregate_toks: 110.8`: byte-for-byte `spec-ngram-narrow`'s numbers, the
+   config before it. Seven consecutive BLOCKED rows carried that same borrowed
+   result. The measurement functions reset what they own, but a config that
+   never reaches them still reaches `ledger_append`. A row asserting "we did
+   not measure this" while holding a plausible measurement is the worst entry
+   this ledger can contain: it persists as data, reads as a result, and nothing
+   downstream can tell it from one. Fixed by resetting every metric at the top
+   of the loop; the twelve affected rows were scrubbed.
+
+`scripts/test_vision.sh` exists because of #3: vision was the capability the
+entire dense era was bought with, and nothing in the repo ever tested it.
+
+The common thread across all four is worth naming. Each check had a *correct*
+version of itself nearby — the renderer already keyed on model, the file
+already warned about reused names, the model already passed a vision test — and
+each still reported confidently from the broken path. Proximity to the right
+answer is not a safeguard.
+
+### Folklore, corrected
+
+The published recipes for this image say vision needs **NVIDIA driver R595 or
+newer**. This box runs **580.196.07** and `test_vision.sh` passes with the
+correct answer. R595 is now labelled unverified in `models.yml` rather than
+carried as a requirement — it would have sent someone into a driver upgrade
+they do not need. Inherited constraints deserve the same scepticism as
+inherited numbers.
+
+### Measured odds and ends
+
+- MTP acceptance **0.481–0.539** across three measurements on an unchanged
+  config (0.539/336 drafted, 0.481/156, and the sweep's baseline at 0.531/147).
+  Quote the range, not any one of them: a single audit is a draw from this
+  value, not a measurement of it — the same effect #18 documents, where
+  acceptance tracks the sampled continuation rather than the setting. Prefix
+  cache hit rate **0.379**, TTFT 2.9–3.0×.
+- KV cache holds **2,213,859 tokens** against the 262,144 advertised — 8.4×
+  more than `max_model_len` can use for one sequence. Combined with `util-080`
+  measuring *slower*, the slack points **down**: that is where to reclaim
+  memory, not somewhere to spend more.
+- `kv_cache_dtype` must be `fp8`. `nvfp4` has no SM121 kernel in this image
+  and dies at startup.
+- The first start compiles kernels and can outlast the watchdog's 10-minute
+  grace. `BRAIN_LOAD_GRACE_SECONDS=3600` in `.env` is the fix; the watchdog
+  reads it, and unlike stopping the timer there is nothing to re-enable.
+
+---
+
 ## Model History (Quick Reference)
 
 | Release | Model | Architecture | Active Params | tok/s | Vision | Notes |
@@ -1030,8 +1195,10 @@ is not a neutral cost on a box this size).
 | v5.0 | Qwen3.8-27B-NVFP4 | Dense multimodal | 27B | ~17 | Yes | Speed traded for vision + higher per-token reasoning |
 | **v5.1** | **Qwen3.8-27B-NVFP4** | **Dense multimodal** | **27B** | **~17** | **Yes** | **Superseded by v5.2. Loopback bind, auto-provisioned API key, persisted compile cache. See #17** |
 | v5.2 | Qwen3.8-27B-NVFP4 | Dense multimodal | 27B | ~17 | Yes | Superseded by v5.3. `num_speculative_tokens` 5 -> 3. Output-preserving. +29.5% same-session vs mtp5; ~17 day to day, acceptance-dependent. See #18 |
-| **v5.3** | **Qwen3.8-27B-NVFP4** | **Dense multimodal** | **27B** | **~24 agentic / ~17 prose** | **Yes** | **Current — same weights. DSpark drafter replaces MTP heads: +21.6% on agentic work, output unchanged. See #20** |
+| v5.3 | Qwen3.8-27B-NVFP4 | Dense multimodal | 27B | ~24 agentic / ~17 prose | Yes | Superseded by v5.5. DSpark drafter replaces MTP heads: +21.6% on agentic work, output unchanged. See #20 |
+| v5.5 | Qwen3.8-27B-NVFP4 | Dense multimodal | 27B | ~24 agentic / ~17 prose | Yes | Superseded by v6.0. Setup-script fixes only; model and serving identical to v5.3. Last of the dense line |
+| **v6.0** | **Qwen4-35B-A3B-NVFP4** | **MoE multimodal** | **3B** | **66.7 (measured, swept)** | **Yes** | **Current — 2.8x v5.5, above v4.2.1's record, vision kept. First config tried; a 26-config sweep failed to beat it. See #22** |
 
 ---
 
-*Last updated: August 27, 2026 — Lesson #20, DSpark drafter adopted: 23.9 tok/s on agentic work vs 19.66 on tuned MTP, output unchanged*
+*Last updated: December 20, 2026 — Lesson #22, Qwen4-35B-A3B adopted: 66.7 tok/s swept (34.2 with speculation off, vs the dense 27B's 11.2), vision kept*

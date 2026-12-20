@@ -130,6 +130,10 @@ BRAIN_PREFIX_CACHE=$(get_field brain enable_prefix_caching)
 # the same server.
 BRAIN_ATTN=$(get_field brain attention_backend)
 BRAIN_EXTRA_ENV=$(get_extra_env_flags brain)
+# Both must stay in sync with start_brain_ad_hoc.sh. extra_args was once read
+# only there, so a manual launch and a watchdog recovery gave different servers.
+BRAIN_CPUSET=$(get_field brain cpuset_cpus)
+BRAIN_EXTRA_ARGS=$(get_field brain extra_args)
 
 echo ""
 echo ">>> Starting Brain: ${BRAIN_NAME} on port ${BRAIN_PORT}"
@@ -203,6 +207,7 @@ else
     docker run -d --name brain \
         --gpus all --ipc host --network host \
         --restart no \
+        ${BRAIN_CPUSET:+--cpuset-cpus "${BRAIN_CPUSET}"} \
         ${BRAIN_API_KEY:+-e VLLM_API_KEY="${BRAIN_API_KEY}"} \
         ${BRAIN_ATTN:+-e VLLM_ATTENTION_BACKEND="${BRAIN_ATTN}"} \
         ${BRAIN_EXTRA_ENV} \
@@ -228,7 +233,8 @@ else
             --max-num-seqs "${BRAIN_SEQS}" \
             ${BRAIN_MM:+--limit-mm-per-prompt "${BRAIN_MM}"} \
             $([ "${BRAIN_PREFIX_CACHE}" = "true" ] && echo "--enable-prefix-caching") \
-            $([ "${BRAIN_ASYNC}" = "true" ] && echo "--async-scheduling")
+            $([ "${BRAIN_ASYNC}" = "true" ] && echo "--async-scheduling") \
+            ${BRAIN_EXTRA_ARGS}
 fi
 
 echo "    Container 'brain' started → http://localhost:${BRAIN_PORT}/v1"
