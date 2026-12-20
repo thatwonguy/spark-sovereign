@@ -19,17 +19,25 @@
 # -----------------------------------------------------------------------------
 # BRAIN — daily driver: coding, vision, agentic, reasoning, tool calls
 # -----------------------------------------------------------------------------
-# STATUS (2026-12-20): Qwen4-35B-A3B NVFP4, MEASURED ON THIS BOX.
-#   55.72 tok/s decode, 219 ms TTFT — 3 runs x 256 tokens, single stream, idle
-#   box, against docs/prompts/agentic-coding.txt. VRAM 74.6 GiB at 0.65 util,
-#   against the ~79 GiB this file projected.
+# STATUS (2026-12-20): Qwen4-35B-A3B NVFP4, MEASURED AND SWEPT ON THIS BOX.
+#   66.7 tok/s decode, 135 ms TTFT, 202.3 tok/s aggregate at 8 streams.
+#   55.7 tok/s on docs/prompts/agentic-coding.txt specifically.
+#   VRAM 74.6 GiB at 0.65 util, against the ~79 GiB this file projected.
 #
-# THAT IS 2.3x THE MODEL IT REPLACED, on the same prompt: the dense 27B's best
-# ever measured result was 23.85 tok/s, and that needed an external DSpark
-# drafter to get there. Against the ~17 tok/s the old config told you to expect
-# day to day, this is roughly 3x. No drafter, no sweep — first configuration
-# tried. Re-measure any time:
-#   bash scripts/benchmark.sh quick --prompt-file docs/prompts/agentic-coding.txt
+# THIS CONFIG WON A 26-CONFIGURATION SWEEP. Nothing in docs/BENCHMARKS.md beats
+# it; the report's own recommendation reads "config/models.yml as already
+# committed, no changes". It was also the FIRST configuration tried.
+#
+# 2.8x THE MODEL IT REPLACED, measured by the same matrix: the dense 27B's best
+# was 23.9 tok/s and needed an external DSpark drafter, two benchmark matrices
+# and a width-tuning pass to reach it.
+#
+# THE ROW THAT ACTUALLY EXPLAINS THIS IS spec-off. With speculation disabled on
+# both models — nothing guessing ahead, just weights being read — v6.0 decodes
+# 34.2 tok/s against the dense 27B's 11.2. Everything else is commentary.
+#
+#   bash scripts/benchmark.sh quick     # what is running now
+#   bash scripts/benchmark.sh           # the full matrix, hours, Brain down
 #
 # WHY IT WORKED, so the next swap starts from the right place: decode on this
 # box is bandwidth-bound, and the only lever that has ever moved it is bytes
@@ -74,12 +82,14 @@ brain:
   # (concurrency), not single-stream speed, and a GB10 that runs out of unified
   # memory freezes instead of OOM-killing.
   #
-  # THERE IS SLACK HERE, AND IT POINTS DOWN, NOT UP. `benchmark.sh audit`
-  # measured the KV cache holding 2,217,450 tokens against the 262,144 we
-  # advertise — 8.5x more than max_model_len can ever use for one sequence.
-  # So 0.65 is not a number to raise; if you need memory back for another
-  # service, this is where it is. Lower it and re-run the audit to confirm
-  # KV capacity still clears max_model_len with room for concurrency.
+  # RAISING THIS MAKES IT SLOWER. MEASURED, DO NOT RE-LITIGATE.
+  #   0.65 (this)   66.7 tok/s   2,213,859 KV tokens
+  #   0.80          62.1 tok/s   3,616,150 KV tokens
+  # The KV cache at 0.65 already holds 8.4x what max_model_len can use for one
+  # sequence, so the extra cache at 0.80 buys concurrency nobody asked for and
+  # costs 4.6 tok/s. The slack here points DOWN: if another service needs
+  # memory, this is where it is. Lower it and re-run `benchmark.sh audit` to
+  # confirm KV capacity still clears max_model_len with room for concurrency.
   gpu_memory_utilization: 0.65
   max_model_len: 262144              # native limit is 1048576
   # MUST be fp8. "nvfp4" dies at startup on GB10: this image has no SM121 kernel
@@ -100,19 +110,25 @@ brain:
   # The checkpoint's own MTP head; no separate drafter. draft_lm_head_quantization
   # shrinks only the DRAFT head, and drafts are verified by the full model.
   #
-  # MEASURED at 3 (benchmark.sh audit, 2026-12-20). TWO audits, same config,
-  # one hour apart: 0.539 accepted over 336 drafted, then 0.481 over 156.
-  # QUOTE THE RANGE, NOT EITHER NUMBER — 12% apart on an unchanged config is
-  # the same effect LESSONS #18 documents, acceptance tracking the sampled
-  # continuation rather than the setting. A single audit is not a measurement
-  # of this value; it is one draw from it.
-  # Prefix cache alongside: 0.379 hit rate both times, TTFT 2.92-2.98x.
+  # THE TWO EXTRA FIELDS ARE NOT DECORATION — THEY ARE 44% OF THE RELEASE.
+  # Swept 2026-12-20:
+  #   baseline   (this line, index_share + nvfp4 draft head)   66.7 tok/s
+  #   spec-mtp3  (plain {"method":"mtp","num_speculative_tokens":3})  46.4
+  # Same width, same method. The difference is index_share_for_mtp_iteration
+  # and draft_lm_head_quantization. That is the largest serving-path effect
+  # this project has measured, and a real exception to LESSONS #19 — do not
+  # strip these to "simplify" the config.
   #
-  # vLLM warns at startup that num_speculative_tokens > 1 reuses the same MTP
-  # layer and "may result in lower acceptance rate" — that warning is about
-  # this exact setting. Whether 2 accepts enough better to win is what the
-  # spec-mtp2 row in the matrix exists to answer; it had never been run on
-  # this model before 2026-12-20.
+  # WIDTH 2 vs 3 IS SETTLED, and it is a non-question: 47.1 vs 46.4, inside the
+  # noise. Keep 3. vLLM warns at startup that num_speculative_tokens > 1 reuses
+  # the same MTP layer and "may result in lower acceptance rate"; measured, that
+  # warning does not translate into a width that wins.
+  #
+  # ACCEPTANCE IS A DISTRIBUTION, NOT A VALUE. Audits an hour apart on an
+  # unchanged config: 0.539 over 336 drafted, then 0.481 over 156; the sweep's
+  # baseline row logged 0.531 over 147. Quote the range. This is the same
+  # effect LESSONS #18 documents — acceptance tracks the sampled continuation,
+  # not the setting. Prefix cache alongside: 0.379 hit rate, TTFT 2.9-3.0x.
   #
   # 3 favours code; 2 may be better for chat. To compare without editing this:
   #   OVERRIDE_speculative_config='{"method":"mtp","num_speculative_tokens":2,"index_share_for_mtp_iteration":true,"draft_lm_head_quantization":"nvfp4"}' bash scripts/start_brain_ad_hoc.sh

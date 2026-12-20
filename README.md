@@ -4,7 +4,7 @@
 [![Platform](https://img.shields.io/badge/platform-NVIDIA_DGX_Spark-76B900?logo=nvidia&logoColor=white)](https://www.nvidia.com/en-us/products/workstations/dgx-spark/)
 [![OpenClaw](https://img.shields.io/badge/agentic_layer-OpenClaw-blueviolet?logo=lobster&logoColor=white)](https://github.com/openclaw/openclaw)
 [![Model](https://img.shields.io/badge/model-Qwen4--35B--A3B--NVFP4-orange)](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)
-[![Speed](https://img.shields.io/badge/speed-55.7_tok%2Fs_(agentic--measured)-brightgreen)](config/models.yml)
+[![Speed](https://img.shields.io/badge/speed-66.7_tok%2Fs_(measured)-brightgreen)](docs/BENCHMARKS.md)
 [![Privacy](https://img.shields.io/badge/privacy-100%25_local-critical)](README.md)
 
 **Your AI. Your hardware. Your rules.**
@@ -35,7 +35,7 @@ This setup lets you pick the best available open-weight model, serve it locally 
 
 **TLDR:** As of December 2026, this setup is a practical replacement for Claude Code and ChatGPT Codex for day-to-day engineering work. CLI coding, agentic tool use, parallel agents, chat, voice, Telegram, MCP integrations, **native image input** — all running locally, 24/7, with zero API dependency. An engineer can go fully off-grid and still get professional work done. Currently running Qwen4-35B-A3B NVFP4 — a multimodal MoE that ended the speed-versus-vision trade the previous two releases were built around: it is **faster than the old MoE baseline and keeps image input**.
 
-- **55.7 tokens/sec** on agentic coding — single-stream, measured, 3 × 256-token generation on an idle Spark, 219 ms TTFT. That is **2.3× the dense Qwen3.8-27B it replaces** (23.85 tok/s on the identical prompt, and that needed an external drafter), and faster than the v4.2.1 FP8 MoE (~53 tok/s) that held the speed record for five releases — with vision, which v4.2.1 never had. See [Benchmarks](#benchmarks) and `docs/BENCHMARKS.md`.
+- **66.7 tokens/sec** single-stream decode, 135 ms TTFT — measured by the full config sweep, 3 × 256 tokens on an idle Spark. That is **2.8× the dense Qwen3.8-27B it replaces**, which managed 23.9 tok/s on the same sweep *and needed an external drafter to get there*. On the agentic-coding prompt specifically it measures 55.7 tok/s; quote whichever matches your workload, and see `docs/BENCHMARKS.md` for all 26 configurations.
 - **262K context window** — long conversations, full codebase analysis, deep reasoning
 - **Native vision** — send images directly to Brain; integrated vision encoder, no separate model. `limit_mm_per_prompt` is unset in v6.0 (vLLM default) rather than capped at 10 as in v5.x
 - **Agentic coding** — tool calling, code execution, file management, web search
@@ -51,7 +51,7 @@ This setup lets you pick the best available open-weight model, serve it locally 
 
 |  | **spark-sovereign** (Qwen4-35B-A3B NVFP4) | **Claude Code** (Opus 4.8) | **ChatGPT Codex** (GPT-5.6 Sol) |
 |---|---|---|---|
-| **Speed** | 55.7 tok/s on agentic coding, 219 ms TTFT, zero network latency | Variable — depends on server load and queue | Variable — depends on server load and queue |
+| **Speed** | 66.7 tok/s single-stream, 135 ms TTFT, zero network latency | Variable — depends on server load and queue | Variable — depends on server load and queue |
 | **Coding** | Strong — handles day-to-day engineering, debugging, refactoring, and generation *(carried over from v5.5; not re-measured on v6.0 — see the caveat below)* | Best-in-class for complex multi-step coding | Strong, comparable to Claude on most tasks |
 | **Hard reasoning** | Good for most tasks; frontier models still lead on the hardest problems *(carried over from v5.5; v6.0 activates 3B vs 27B dense — unverified)* | Strongest on complex architectural reasoning | Strong, especially on math and long-chain logic |
 | **Agentic** | Full — parallel agents, tool calling, MCP, code execution via OpenClaw | Full — native tool use, computer use | Full — native tool use, code interpreter |
@@ -67,11 +67,11 @@ This setup lets you pick the best available open-weight model, serve it locally 
 | **Bans / ToS risk** | Zero — no terms of service, no content policy, no account to lose | Subject to Anthropic's acceptable use policy | Subject to OpenAI's usage policies |
 | **Model upgrades** | Swap in newer open-weight models as they release — instant | Automatic but you have no choice or control | Automatic but you have no choice or control |
 
-**The honest take — read the caveat, it matters.** The 55.7 tok/s is ours, measured on this box, reproducible with one command. **The capability picture is not.** We swapped this model in for throughput and measured throughput; we have not run a benchmark suite against it, and this README does not quote scores it has not verified. So the honest statement is narrow: *this model is 2.3× faster than the one it replaces, and we have not yet established that it is as smart.*
+**The honest take — read the caveat, it matters.** The 66.7 tok/s is ours, measured on this box across a 26-configuration sweep, reproducible with one command. **The capability picture is not.** We swapped this model in for throughput and measured throughput; we have not run a benchmark suite against it, and this README does not quote scores it has not verified. So the honest statement is narrow: *this model is 2.8× faster than the one it replaces, and we have not yet established that it is as smart.*
 
 That caveat has teeth. The outgoing Qwen3.8-27B is a **dense** 27B — every parameter participates in every token — and it earned its place here on measured quality (79.0% QwenSWEBench, 61.7% SWE-Bench Pro, 90.3% LiveCodeBench v6, 73.0 Terminal-Bench 2.1, 84.3% OSWorld-Verified, 89.2% GPQA Diamond). Qwen4-35B-A3B activates **3B parameters per token**. That is exactly why it is fast, and it is also the standing reason to expect a newer-generation MoE to trade some per-token reasoning depth against a dense model of similar vintage. Whether this generation's training closes that gap is an open question *here* until somebody measures it. If you are doing hard architectural reasoning or cross-repo refactors, benchmark both before committing — `git checkout v5.5` puts the dense 27B back, and `02_download_models.sh` keeps it in the vault so the swap costs a rename, not a 22 GB download.
 
-**What you're trading: for the first time, nothing.** Every release since v5.0 was an explicit speed-for-vision trade — the dense 27B bought native image input at ~3× slower decode, and v4.2.1's faster MoE was the fallback for anyone who wanted throughput instead. **v6.0 ends that trade.** It is faster than v4.2.1 (55.7 vs ~53 tok/s), 2.3× faster than v5.5, *and* multimodal. The reason is not tuning: decode on this box is bandwidth-bound, an MoE reads a fraction of the bytes per token that a dense model reads, so it clears the dense model's ceiling outright instead of chasing it with speculative decoding. The only thing still unproven is the capability question above.
+**What you're trading: for the first time, nothing.** Every release since v5.0 was an explicit speed-for-vision trade — the dense 27B bought native image input at ~3× slower decode, and v4.2.1's faster MoE was the fallback for anyone who wanted throughput instead. **v6.0 ends that trade.** It is 2.8× faster than v5.5, above v4.2.1's ~53 tok/s (measured before this ledger existed, so treat that comparison as approximate), *and* multimodal. The reason is not tuning: decode on this box is bandwidth-bound, an MoE reads a fraction of the bytes per token that a dense model reads, so it clears the dense model's ceiling outright instead of chasing it with speculative decoding. The clearest evidence is the floor — with speculation **off entirely**, v6.0 decodes 34.2 tok/s where v5.5 managed 11.2. The only thing still unproven is the capability question above.
 
 The gap to frontier models is closing fast. Every few weeks a new open-weight model drops that's smarter or faster than the last. This hardware will only get more capable over time.
 
@@ -92,11 +92,13 @@ We tested multiple models to find the best intelligence-to-speed ratio on Spark 
 | v5.2 | Qwen3.8-27B-NVFP4 | Dense multimodal | 27B | ~17 | Yes | Superseded by v5.3. MTP draft length 5 → 3, measured across 15 configs. Output-preserving |
 | v5.3 | Qwen3.8-27B-NVFP4 | Dense multimodal | 27B | ~24 agentic / ~17 prose | Yes | **Last tagged release.** DSpark drafter replaces MTP heads: +21.6% on agentic work, output unchanged. See #20 |
 | v5.5 | Qwen3.8-27B-NVFP4 | Dense multimodal | 27B | ~24 agentic / ~17 prose | Yes | Superseded by v6.0. Last of the dense line; still the fallback if you need a dense reasoning core — `git checkout v5.5` |
-| **v6.0** | **Qwen4-35B-A3B-NVFP4** | **MoE multimodal** | **3B** | **55.7 agentic (measured)** | **Yes** | **Current — this is what runs on our Spark. Ends the speed-vs-vision trade: faster than v4.2.1 and multimodal. Deploy this tag** |
+| **v6.0** | **Qwen4-35B-A3B-NVFP4** | **MoE multimodal** | **3B** | **66.7 (measured, swept)** | **Yes** | **Current — this is what runs on our Spark. Ends the speed-vs-vision trade: above v4.2.1 and multimodal. Deploy this tag** |
 
 **v6.0 is the first release in the project's history that gives something up for nothing.** Every prior jump was a trade — v5.0 bought vision with 3× slower decode, v5.2 and v5.3 spent two benchmark sweeps and an external drafter clawing part of that speed back, and v4.2.1 sat there the whole time as "the fast one, if you can live without images". v6.0 is faster than v4.2.1 *and* multimodal, so there is no longer a reason to run the old MoE.
 
-What makes it work is the same thing LESSONS #19 established the hard way: decode on this box is **bandwidth-bound**, and fifteen serving configurations — attention backends, KV dtypes, utilisation levels — all landed within 1% of each other. Nothing in the serving path moves decode. The only lever is bytes read per token. The dense 27B had to read all 27B parameters every token and could only beat its own ceiling by guessing ahead with a drafter; a 3B-active MoE simply reads less and clears the ceiling outright. First configuration tried, no sweep, no drafter: 55.72 tok/s against the dense model's hard-won 23.85.
+What makes it work is the same thing LESSONS #19 established the hard way: decode on this box is **bandwidth-bound**, and fifteen serving configurations — attention backends, KV dtypes, utilisation levels — all landed within 1% of each other. Nothing in the serving path moves decode. The only lever is bytes read per token. The dense 27B had to read all 27B parameters every token and could only beat its own ceiling by guessing ahead with a drafter; a 3B-active MoE simply reads less and clears the ceiling outright.
+
+The committed config was the **first one tried**, and a full 26-configuration sweep then failed to beat it. Read the floors rather than the headlines: with speculation disabled, v6.0 decodes **34.2 tok/s** against v5.5's **11.2** — a 3.1× gap with no speculation involved on either side. That is the bandwidth argument stated as plainly as it can be.
 
 The open question is capability, not speed — see the honest take above. v5.5 remains available for anyone who wants the dense reasoning core back.
 
@@ -114,7 +116,7 @@ v5.3 predates all of it. If you need a pinned tag for reproducibility it still w
 
 The current model (Qwen4-35B-A3B) is an NVFP4 MoE with 3B active parameters per token, pinned by revision because that revision carries Qwen's retrained MTP head. Native 1M context (we serve 262K), integrated vision encoder, `qwen4` tool-call parser, `qwen4` reasoning parser, and MTP speculative-decoding heads shipped with the checkpoint — no external drafter needed, unlike v5.3–v5.5. The container image is pinned by digest rather than tag: it is a release-week build and the tag is mutable.
 
-**The 27B stayed until v6.0.** The obvious next step was Qwen3.8-Flash-Next, and we spent three attempts on it. It is not a configuration problem: the 125B MoE is NVFP4 and fits, but the 51B n-gram embedding table ships unquantized, and `VLLM_PLE_CPU_OFFLOAD` does nothing on a Spark because the 128 GB is unified — "offload to host" moves bytes within the same pool. The third attempt does run, by memory-mapping that table from NVMe instead of trying to shrink it. It is not something we are willing to put in front of anyone yet, and v6.0 overtook it — Qwen4-35B-A3B reaches 55.7 tok/s with vision and a 44 GB download, against Flash-Next's 103 GB of archived weights and an unquantized table that has to be mapped off NVMe. Flash-Next stays shelved.
+**The 27B stayed until v6.0.** The obvious next step was Qwen3.8-Flash-Next, and we spent three attempts on it. It is not a configuration problem: the 125B MoE is NVFP4 and fits, but the 51B n-gram embedding table ships unquantized, and `VLLM_PLE_CPU_OFFLOAD` does nothing on a Spark because the 128 GB is unified — "offload to host" moves bytes within the same pool. The third attempt does run, by memory-mapping that table from NVMe instead of trying to shrink it. It is not something we are willing to put in front of anyone yet, and v6.0 overtook it — Qwen4-35B-A3B reaches 66.7 tok/s with vision and a 44 GB download, against Flash-Next's 103 GB of archived weights and an unquantized table that has to be mapped off NVMe. Flash-Next stays shelved.
 
 That work is kept on the `brain-flash-next-eval` branch rather than merged, along with its write-up as Lesson #21 — including the fit check that returned CLEAR and cost a 170 GiB download. Nothing about it is deployed, and nothing here depends on it.
 
@@ -142,7 +144,7 @@ We test and document with **OpenClaw** (open source, fully local, no API key). B
 
 | Component | Model | Weights | Port | tok/s (measured) | TTFT |
 |---|---|---|---|---|---|
-| **Brain** | RadixArk/Qwen4-35B-A3B-NVFP4 | 44 GB (NVFP4 4-bit) | 8000 | **55.7 agentic** | **219 ms** |
+| **Brain** | RadixArk/Qwen4-35B-A3B-NVFP4 | 44 GB (NVFP4 4-bit) | 8000 | **66.7** (55.7 agentic) | **135 ms** |
 
 **Key specs:**
 - MoE, 35B total / **3B active per token**, multimodal — this is the whole reason it is fast (see [Model Evolution](#model-evolution))
@@ -158,24 +160,48 @@ We test and document with **OpenClaw** (open source, fully local, no API key). B
 
 Benchmark it yourself: `bash scripts/benchmark.sh quick` (single-stream TTFT + decode tok/s from the running Brain).
 
-**The v6.0 result, measured 2026-12-20.**
+**The v6.0 result — full sweep, 2026-12-20.** Both models measured by the same
+matrix, same box, same method: 3 runs × 256 tokens, single stream, idle.
 
-| Release | Model | Active params | Decode (agentic) | TTFT | Vision |
-|---|---|---|---|---|---|
-| v4.2.1 | Qwen3.6-35B-A3B-FP8 | 3B | ~53 tok/s | — | No |
-| v5.5 | Qwen3.8-27B-NVFP4 | 27B (dense) | 23.85 tok/s *(with DSpark drafter)* | ~255–397 ms | Yes |
-| **v6.0** | **Qwen4-35B-A3B-NVFP4** | **3B** | **55.72 tok/s** | **219 ms** | **Yes** |
+| | v5.5 (dense 27B) | **v6.0 (MoE, 3B active)** | Gain |
+|---|---|---|---|
+| Best VALID decode | 23.9 tok/s *(needed the DSpark drafter)* | **66.7 tok/s** *(committed config)* | **2.8×** |
+| TTFT | 398 ms | **135 ms** | 2.9× faster |
+| Decode, **speculation off** | 11.2 tok/s | **34.2 tok/s** | **3.1×** |
+| Aggregate @ 8 streams | 80.2 tok/s | **202.3 tok/s** | 2.5× |
+| Vision | Yes | Yes | — |
 
-Same prompt (`docs/prompts/agentic-coding.txt`), same box, same method — 3 runs ×
-256 tokens, single stream, idle. **2.3× v5.5, and past v4.2.1's long-standing
-record while keeping vision.** TTFT also improved, which is where pinning the
-container to the Cortex-X925 cores earns its place.
+**Read the speculation-off row first.** It is the honest comparison: no
+drafter, no MTP, nothing guessing ahead on either side — just how fast each
+model can read its own weights. 11.2 → 34.2 is the entire thesis of this
+release, and no amount of serving-path tuning was ever going to produce it.
 
-Note what it took: *nothing*. No sweep, no drafter, no tuning pass — this is the
-first configuration tried. v5.2 and v5.3 each cost a full benchmark matrix to
-move the dense model from 15.18 to 19.66 to 23.85. Changing the architecture
-moved it further in one step than every serving-path experiment combined, which
-is exactly what LESSONS #19 predicted would happen.
+v5.5's *own* unassisted baseline was 15.2 tok/s; its 23.9 took an external
+drafter, two benchmark matrices and a width-tuning exercise. v6.0's 66.7 is
+the committed config, and the 26-configuration sweep that followed **failed to
+beat it** — `docs/BENCHMARKS.md` now recommends "config/models.yml as already
+committed, no changes".
+
+On `docs/prompts/agentic-coding.txt` specifically v6.0 measures **55.7 tok/s**;
+the sweep's own prompt gives 66.7. Both are real — quote the one that matches
+your workload, which is the standing rule in this repo.
+
+**What the sweep settled**, and these were open questions before it ran:
+
+- **The two "exotic" speculative fields carry the release.** `baseline` (66.7)
+  runs `index_share_for_mtp_iteration` and `draft_lm_head_quantization: nvfp4`
+  alongside MTP-3. `spec-mtp3` (46.4) is plain MTP-3 without them. **+44%** —
+  the largest serving-path effect this project has ever measured, and a genuine
+  exception to #19's conclusion that the serving path does not matter.
+- **Draft width 2 vs 3 is a non-question:** 47.1 vs 46.4, inside the acceptance
+  noise. Keep 3.
+- **Raising utilisation makes it slower**, not faster: `util-080` measures 62.1
+  against 0.65's 66.7, while holding 3.6M KV tokens — 13× more than
+  `max_model_len` can use for one sequence. The slack points *down*.
+- **n-gram speculation is structurally dead here.** `spec-ngram5/8/tuned` fail
+  to start (`QSA ring capacity 12 must divide the attention block size 2240`),
+  and the two that do run accept **0.0%** of 381 and 508 drafted tokens — they
+  land *below* speculation-off.
 
 <details>
 <summary><b>Historical: the v5.x tuning sweeps (answered 2026-08-26)</b> — kept because the method still applies, and because it is the evidence that serving-path tuning was a dead end</summary>
