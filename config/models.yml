@@ -100,12 +100,19 @@ brain:
   # The checkpoint's own MTP head; no separate drafter. draft_lm_head_quantization
   # shrinks only the DRAFT head, and drafts are verified by the full model.
   #
-  # MEASURED at 3 (benchmark.sh audit, 2026-12-20): 336 tokens drafted,
-  # 0.539 accepted. Prefix cache alongside it: 0.379 hit rate, TTFT 2.98x.
+  # MEASURED at 3 (benchmark.sh audit, 2026-12-20). TWO audits, same config,
+  # one hour apart: 0.539 accepted over 336 drafted, then 0.481 over 156.
+  # QUOTE THE RANGE, NOT EITHER NUMBER — 12% apart on an unchanged config is
+  # the same effect LESSONS #18 documents, acceptance tracking the sampled
+  # continuation rather than the setting. A single audit is not a measurement
+  # of this value; it is one draw from it.
+  # Prefix cache alongside: 0.379 hit rate both times, TTFT 2.92-2.98x.
+  #
   # vLLM warns at startup that num_speculative_tokens > 1 reuses the same MTP
   # layer and "may result in lower acceptance rate" — that warning is about
-  # this exact setting, and 0.539 is the number it costs. Whether 2 accepts
-  # enough better to win has NOT been measured here.
+  # this exact setting. Whether 2 accepts enough better to win is what the
+  # spec-mtp2 row in the matrix exists to answer; it had never been run on
+  # this model before 2026-12-20.
   #
   # 3 favours code; 2 may be better for chat. To compare without editing this:
   #   OVERRIDE_speculative_config='{"method":"mtp","num_speculative_tokens":2,"index_share_for_mtp_iteration":true,"draft_lm_head_quantization":"nvfp4"}' bash scripts/start_brain_ad_hoc.sh

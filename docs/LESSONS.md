@@ -1097,7 +1097,11 @@ inherited numbers.
 
 ### Measured odds and ends
 
-- MTP-3 acceptance **0.539**; prefix cache hit rate **0.379**, TTFT 2.98×.
+- MTP-3 acceptance **0.481–0.539** across two audits an hour apart on an
+  unchanged config. Quote the range, not either end: one audit is a draw from
+  this value, not a measurement of it — the same effect #18 documents, where
+  acceptance tracks the sampled continuation rather than the setting. Prefix
+  cache hit rate **0.379** both times, TTFT 2.92–2.98×.
 - KV cache holds **2,217,450 tokens** against the 262,144 advertised — 8.5×
   more than `max_model_len` can use for one sequence. At 0.65 the slack points
   **down**: that is where to reclaim memory, not somewhere to spend more.
