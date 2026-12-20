@@ -19,184 +19,81 @@
 # -----------------------------------------------------------------------------
 # BRAIN — daily driver: coding, vision, agentic, reasoning, tool calls
 # -----------------------------------------------------------------------------
-# STATUS (2026-08-27): 23.85 tok/s decode with the DSpark drafter, from a
-# measured 12.0 tok/s non-speculative floor at 245 GB/s achieved bandwidth. That
-# floor IS the bandwidth ceiling. VRAM ~55 GB at 0.45 util. Output is unchanged
-# at every step — speculative decoding verifies every draft against the real
-# model. Details: docs/LESSONS.md #18 and #20, docs/BENCHMARKS.md.
-# Rollback: `git checkout v4.2.1` (FP8 MoE baseline, ~53 tok/s, no vision).
+# STATUS (2026-12-20): Qwen4-35B-A3B NVFP4, CANDIDATE — NOT YET MEASURED ON THIS
+# BOX. Flags come from published single-Spark recipes, most on this same stock
+# image. Ours alone: this exact combination, the 0.65 util, and the kernel-cache
+# path in extra_env. Measure before merging:
+#   bash scripts/benchmark.sh quick --prompt-file docs/prompts/agentic-coding.txt
 #
-# ⚠️  docs/BENCHMARKS.md CURRENTLY SHOWS THIS CONFIG AS FAILED. It is not.
-# The ledger holds three rows named `spec-dspark7`: a VALID 23.85 tok/s run
-# against /models/qwen38-27b-dspark (the drafter pinned below), and two FAILED
-# runs, the last of which tested a DIFFERENT checkpoint — qwen38-27b-dspark-nvfp4.
-# The renderer keys rows by name alone, so the unrelated failure overwrote the
-# real result and BENCHMARKS.md now recommends spec-dspark5 (22.7) over a config
-# it believes is broken. Do not "fix" the live config on the strength of that
-# row. Verify against docs/benchmarks.jsonl, where all three rows survive.
+# Why this model: MoE with 3B active, so a token reads a fraction of what the
+# dense 27B reads, and decode here is bandwidth-bound. Keeps image input.
 #
-# THREE THINGS THE STARTUP LOG SAYS THAT NOTHING HAS MEASURED (2026-08-27).
-# Observations from one clean boot, not verdicts. Recorded so the next person
-# reads them instead of re-deriving them; `bash scripts/benchmark.sh` is what
-# turns any of them into a number.
-#   1. The drafter is BLIND ON IMAGES — it logs that it falls back to text-only
-#      draft inputs. Output is unaffected (every draft is verified), but
-#      acceptance on image turns should fall, and 23.85 was measured on text.
-#   2. ~59 GiB SITS IDLE at 0.45 util — vLLM offers --kv-cache-memory=84.18 GiB
-#      against 26.21 GiB in use. Do NOT take it for speed: the util-080 row
-#      measured 15.07 vs 15.18 tok/s. It buys concurrency, nothing else.
-#   3. SAMPLING DEFAULTS COME FROM THE CHECKPOINT, not from this file:
-#      generation_config.json sets temperature 1.0, top_k 20, top_p 0.95. A
-#      client that sends no temperature generates at 1.0 — hot for agentic tool
-#      calling. Check what the client sends before blaming the model.
-# (A fourth was listed here until LESSONS.md #20 answered it — see
-# max_num_batched_tokens below.)
+# THREE THINGS THAT BITE ON THIS MODEL:
+#   1. reasoning_effort "medium" (also "minimal"/"max") returns HTTP 400. Only
+#      none, low, high and xhigh are accepted. Check what the client sends.
+#   2. Vision needs NVIDIA driver R595 or newer (the image is CUDA 13.2).
+#   3. The FIRST start compiles kernels and can outlast the watchdog's 10-minute
+#      load window. Stop spark-watchdog.timer for the first launch.
+#
+# Rollback: `git checkout main`, then re-run 02 and 03. 02 moves the 27B to
+# the vault rather than deleting it, so going back is a rename.
 # -----------------------------------------------------------------------------
 brain:
-  name: qwen38-27b-nvfp4
-  hf_repo: unsloth/Qwen3.8-27B-NVFP4
-  # Optional revision pin. Blank = latest on main at pull time, the right
-  # default for a fresh drop (first uploads ship broken — what the
-  # tokenizer-truncation check in 02_download_models.sh exists to catch).
-  # 02 records what it resolved to in <local_path>/DOWNLOADED_REVISION.txt, so
-  # running weights stay attributable even when this is blank. Set it to that
-  # SHA to freeze them.
-  # hf_revision: <sha>
-  local_path: /opt/models/qwen38-27b-nvfp4
+  name: qwen4-35b-a3b-nvfp4
+  hf_repo: RadixArk/Qwen4-35B-A3B-NVFP4
+  # Pinned. This revision carries Qwen's 2026-12-07 retrained MTP head, which
+  # num_speculative_tokens below depends on. Blank = latest on main.
+  hf_revision: b5e5f103d0413640b83981af5b9cb932fd0e6d53
+  local_path: /opt/models/qwen4-35b-a3b-nvfp4
   port: 8000
   # Interface vLLM listens on. Loopback serves this box only; 0.0.0.0 would
   # expose the Brain to every host on the LAN, unauthenticated by default.
   bind_host: 127.0.0.1
-  served_name: qwen38-27b             # arbitrary label; if you change it, re-point OpenClaw
-  docker_image: vllm/vllm-openai:qwen38-arm64-cu130   # arm64 — GB10 is an ARM host
-  gpu_memory_utilization: 0.45
-  max_model_len: 262144
+  served_name: qwen4-35b             # CHANGED from qwen38-27b — re-point OpenClaw
+  # Pinned by digest: the tag is mutable and is a release-week build.
+  docker_image: vllm/vllm-openai:qwen4-arm64-cu132@sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67
+  # Includes the 20.5 GB n-gram table, see extra_args. Raising this buys KV cache
+  # (concurrency), not single-stream speed, and a GB10 that runs out of unified
+  # memory freezes instead of OOM-killing.
+  gpu_memory_utilization: 0.65
+  max_model_len: 262144              # native limit is 1048576
+  # MUST be fp8. "nvfp4" dies at startup on GB10: this image has no SM121 kernel
+  # for it ("QSA NVFP4 on SM12x requires cake_qsa_nvfp4 kernel sources").
   kv_cache_dtype: fp8
   max_num_seqs: 16
-  # vLLM warns at every boot that 7 draft slots leave
-  # max_num_scheduled_tokens=8096 and calls it "suboptimal". Measured and
-  # settled: 16384 gave 23.79 vs 23.91: noise. Reverted. LESSONS.md #20.
+  # Keep explicit: vLLM's own default for GB10 is 2048, which slows prefill.
   max_num_batched_tokens: 8192
-  tool_call_parser: qwen3_coder
-  reasoning_parser: qwen3
-  # CONFIRMED LIVE (2026-08-26): 37.4% of a repeated identical prefix served
-  # from cache, via vllm:prefix_cache_hits_total / _queries_total. Reports that
-  # vLLM silently disables prefix caching for this model do not reproduce here.
-  #
-  # JUDGE IT ON THE HIT-RATE COUNTER, NEVER ON A TTFT SPEEDUP. The TTFT ratio
-  # for the same working cache has measured 0.90x to 4.51x depending on server
-  # state; an early audit called a working cache "INERT" on one low reading.
-  #
-  # This cannot currently be turned OFF: prefix caching is on by default in
-  # vLLM V1, so omitting the flag does not disable it — that needs
-  # --no-enable-prefix-caching, which the launcher does not emit. The benchmark
-  # matrix's prefix-off row is PARTIAL for exactly this reason.
-  #   bash scripts/benchmark.sh audit      # read-only, does not restart Brain
+  tool_call_parser: qwen4
+  reasoning_parser: qwen4
+  # On by default in vLLM V1, so omitting the flag would not disable it.
+  # Judge it on the hit-rate counter, never on a TTFT speedup.
   enable_prefix_caching: true
-  # Attention backend, passed through as VLLM_ATTENTION_BACKEND.
-  #
-  # BLANK ON PURPOSE = vLLM autoselects. It picks FLASHINFER out of
-  # ['FLASHINFER', 'TRITON_ATTN'], and pinning FLASHINFER explicitly measured
-  # identically (15.15 vs 15.15 tok/s), so blank is the same thing with one less
-  # thing to keep in sync.
-  #
-  # DO NOT SPEND TIME HERE. TRITON_ATTN cannot be selected on this model — both
-  # the env var and the CLI flag are accepted and silently overridden — and it
-  # would not matter if it could: every backend/KV/utilisation row landed inside
-  # 15.07-15.19 tok/s. Speculative decoding is the only lever that moves
-  # single-stream decode. Closed question; evidence in LESSONS.md #19.
-  attention_backend:
-  # ACTIVE: DSpark drafter, 7 tokens. Three runs: 23.85, 23.91, 23.79.
-  #
-  # THE 23.9 BELONGS WITH ITS WORKLOAD. +21.6% on agentic coding (a file in
-  # context, rewritten); no gain at all on open-ended prose, where it and MTP
-  # are indistinguishable at ~17. A drafter only wins where output is
-  # predictable. Quote it with the workload attached or not at all.
-  #
-  # EXPECT ~17 tok/s DAY TO DAY on a working box, not the sweep numbers - decode
-  # tracks acceptance, and acceptance tracks the sampled continuation. Read the
-  # matrix as a RANKING measured back-to-back, not a throughput guarantee.
-  #
-  # DO NOT RAISE num_speculative_tokens. 7 is the drafter's own block_size, and
-  # width is free inside one block but costs a whole extra draft pass beyond it:
-  # 12 measured 19.13 and 20 measured 17.16. The curve is an inverted U and 50
-  # tok/s is not reachable by width. Full table: LESSONS.md #20.
-  #
-  # THE PATH HERE IS THE CONTAINER PATH. MODELS_DIR is bind-mounted at /models
-  # and this JSON reaches the engine verbatim, so it must be /models/<name> —
-  # not the host path in speculative_draft_model below, which is where
-  # 02_download_models.sh writes. Same weights, different namespaces; getting it
-  # wrong yields "Invalid repository ID or local directory specified".
-  #
-  # KNOWN TRADE: aggregate throughput at 8 concurrent streams drops from 102.5
-  # to 80.2 tok/s. Speculation competes for compute a saturated GPU was already
-  # using, so it helps an idle box and hurts a busy one. This box is
-  # interactive, one stream at a time. Revert to the MTP fallback if that stops
-  # being true.
-  #
-  # FALLBACK, needs no external checkpoint — the checkpoint's own MTP heads:
-  #   '{"method":"mtp","num_speculative_tokens":3}'   19.66 tok/s, 64.4% acc
-  # Also the better choice under concurrency. Use 3, not 5: 5 measured 15.18,
-  # worse than 3 AND worse than 2.
-  #
-  # NGRAM IS RULED OUT FOR THIS MODEL across five configurations — but it still
-  # beat no speculation, so it is worth having on a checkpoint with no MTP
-  # heads. Judge any future attempt on ACCEPTANCE x FIRING RATE, never either
-  # alone. Why more tuning will not rescue it: LESSONS.md #19.
-  #
-  #   bash scripts/benchmark.sh audit       # what is live, read-only
-  #   bash scripts/benchmark.sh             # sweeps and records the winner
-  #   bash scripts/benchmark.sh bandwidth   # is a ceiling real? read-only
-  speculative_config: '{"method":"dspark","model":"/models/qwen38-27b-dspark","num_speculative_tokens":7}'
+  attention_backend:                 # blank = vLLM autoselects
+  # Pins the container to GB10's 10 performance cores (Cortex-X925); lowers TTFT.
+  # Blank = all cores. Docker refuses to start if these core ids do not exist.
+  cpuset_cpus: 5-9,15-19
+  # The checkpoint's own MTP head; no separate drafter. draft_lm_head_quantization
+  # shrinks only the DRAFT head, and drafts are verified by the full model.
+  # 3 favours code; 2 may be better for chat. To compare without editing this:
+  #   OVERRIDE_speculative_config='{"method":"mtp","num_speculative_tokens":2,"index_share_for_mtp_iteration":true,"draft_lm_head_quantization":"nvfp4"}' bash scripts/start_brain_ad_hoc.sh
+  speculative_config: '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true,"draft_lm_head_quantization":"nvfp4"}'
   extra_env:
-    CUTE_DSL_ARCH: sm_121a
-    VLLM_ALLOW_LONG_MAX_MODEL_LEN: 1
-  limit_mm_per_prompt: '{"image":10}'   # keep space-free: the `serve` entrypoint branch word-splits VLLM_EXTRA_ARGS
-  # Raw CLI flags appended to the vLLM command, space-separated. BLANK IN
-  # PRODUCTION and should stay that way — an experiment hatch, so one benchmark
-  # row can test a guess (a wrong flag fails that row and is recorded FAILED)
-  # without baking the guess into the launcher.
-  # Use --flag=value, never --flag value: benchmark.sh splits overrides on
-  # whitespace, so a space becomes two separate overrides.
-  extra_args:
-  # Drafter checkpoint. Host path — benchmark.sh rewrites an absolute path to
-  # its in-container location (/models/<name>); an HF repo id (contains a slash,
-  # does not start with one) is passed through unchanged.
-  #
-  # THE ONLY LEVER LEFT. Decode is bandwidth-bound at 12.04 tok/s per forward
-  # pass and no config beats it, so the only way past is more TOKENS per pass —
-  # entirely a function of draft acceptance. Not the engine: SGLang measured
-  # 9.79 tok/s here, 19% SLOWER than vLLM, so the community's SGLang numbers are
-  # really about their drafter. LESSONS.md #19.
-  #
-  # A DRAFTER MUST BE TRAINED AGAINST THIS CHECKPOINT. One trained for a
-  # different model loads and drafts garbage: acceptance collapses and you get a
-  # slow, correct answer, since rejected drafts still cost verification. Check
-  # the acceptance rate in docs/BENCHMARKS.md — below ~0.4 it is hurting.
-  #
-  # Two drafters exist for this checkpoint:
-  #   RadixArk/Qwen3.8-27B-DSpark   LIVE. Extends DFlash with target-model
-  #                                 auxiliary features and a confidence head.
-  #                                 This build registers DSparkDraftModel and
-  #                                 Qwen3DSparkModel by name, and accepts
-  #                                 method "dspark".
-  #   incoai/Qwen3.8-27B-DFlash2    REJECTED by our image. Its config declares
-  #                                 DFlash2DraftModel; this build registers
-  #                                 DFlashDraftModel (no "2"), so it landed
-  #                                 DFlash v1. A block-diffusion drafter with
-  #                                 its own method name — NOT eagle3 — invoked
-  #                                 as {"method":"dflash", "model":<path>,
-  #                                 "num_speculative_tokens":7}. Needs vLLM
-  #                                 built from PR #52816, which our pinned image
-  #                                 may predate.
-  #
-  # Check before downloading several GB — no hits means this build cannot serve
-  # it and no config field will change that:
-  #   docker run --rm --entrypoint bash vllm/vllm-openai:qwen38-arm64-cu130 \
-  #     -c 'grep -rl dflash /usr/local/lib/python3*/dist-packages/vllm/ | head'
-  # Then: bash scripts/benchmark.sh --only spec-dflash7,spec-dflash3
-  speculative_draft_model: /opt/models/qwen38-27b-dspark
-  speculative_draft_repo: RadixArk/Qwen3.8-27B-DSpark
+    VLLM_USE_RUST_FRONTEND: 1
+    VLLM_ENGINE_READY_TIMEOUT_S: 3600        # first start can exceed the 600s default
+    FLASHINFER_WORKSPACE_BASE: /root/.cache/vllm   # keep compiled kernels in the persisted volume
+  # Blank = vLLM's default limit. No recipe for this image sets it.
+  limit_mm_per_prompt:
+  # Raw CLI flags appended to the vLLM command, split on whitespace: keep JSON
+  # space-free. REQUIRED here, not an experiment:
+  #   indexer_kv_dtype   the sparse-attention index must match the fp8 KV cache
+  #   engram-config      keeps the n-gram table INSIDE the pool above. The
+  #                      default puts it in host RAM, which on unified memory is
+  #                      another 20.5 GB on top of gpu_memory_utilization
+  #   async depth        concurrency only; no single-stream effect
+  extra_args: '--attention-config.indexer_kv_dtype fp8 --engram-config {"cpu_offload":false} --async-scheduling-depth 3'
+  # No drafter. The DSpark checkpoint was trained for the 27B and does not apply.
+  speculative_draft_model:
+  speculative_draft_repo:
 
   # Bytes ONE TOKEN actually reads. Dense models read the whole checkpoint, so
   # leave this blank and benchmark.sh uses the file size. An MoE reads only its
@@ -216,7 +113,22 @@ brain:
   # speculative_draft_model leaves a mismatched drafter in place — correct
   # output, collapsed acceptance.
   #
-  # ROLLBACK — tag v4.2.1 is the last release verified on this hardware
+  # Previous brain (Qwen3.8-27B NVFP4, dense, measured — docs/BENCHMARKS.md).
+  # Its full annotated config is on main; `git checkout main` is the easy way back.
+  # name: qwen38-27b-nvfp4
+  # hf_repo: unsloth/Qwen3.8-27B-NVFP4
+  # local_path: /opt/models/qwen38-27b-nvfp4
+  # served_name: qwen38-27b
+  # docker_image: vllm/vllm-openai:qwen38-arm64-cu130
+  # gpu_memory_utilization: 0.45
+  # tool_call_parser: qwen3_coder
+  # reasoning_parser: qwen3
+  # speculative_config: '{"method":"dspark","model":"/models/qwen38-27b-dspark","num_speculative_tokens":7}'
+  # speculative_draft_model: /opt/models/qwen38-27b-dspark
+  # speculative_draft_repo: RadixArk/Qwen3.8-27B-DSpark
+  # extra_args:                       # and clear cpuset_cpus + the extra_env above
+  #
+  # ROLLBACK — tag v4.2.1 is the older MoE baseline
   # (~53 tok/s, FP8 MoE, no vision). `git checkout v4.2.1` restores the stack.
   #
   # Previous brain (Qwen3.6-35B-A3B MoE, NVFP4 — speed never measured):
@@ -411,20 +323,11 @@ infrastructure:
 # -----------------------------------------------------------------------------
 # MEMORY MAP (128GB unified, 121.69 GiB visible to CUDA)
 # -----------------------------------------------------------------------------
-# Brain is measured (~55 GB at 0.45 util, per the STATUS block above). The
-# always-on services are PROJECTIONS — replace them with real numbers from
+# PROJECTIONS, Brain included — replace them with real numbers from
 # check_stack.sh / nvidia-smi.
 #
-#   Qwen3.8-27B NVFP4 (Brain)   ~54.8 GB   measured, 0.45 util
-#   ASR (nemotron-speech)         3.0 GB   projected, always-on
-#   TTS (magpie_tts)              1.4 GB   projected, always-on
-#   SearXNG                       0.5 GB   projected, always-on
-#   NemoClaw + OpenClaw           1.0 GB   projected, always-on
-#   OS + Docker + vLLM            6.0 GB   projected, always-on
+#   Qwen4-35B-A3B NVFP4 (Brain)  ~79 GiB   0.65 util: ~44 weights + n-gram, rest KV
+#   ASR / TTS                      ~4 GB   only if ever served; nothing does today
+#   SearXNG + OpenClaw + OS         ~8 GB
 #   ──────────────────────────────────────
-#   TOTAL                       ~66.7 GB
-#   HEADROOM                    ~55.0 GB
-#
-# The headroom is large because the brain runs at 0.45 util. See observation 3
-# in the STATUS block before spending it: more KV cache buys concurrency, not
-# single-stream speed.
+#   HEADROOM                      ~30 GB   keep it: the box freezes when full

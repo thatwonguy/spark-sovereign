@@ -115,6 +115,8 @@ BRAIN_SPEC_CONFIG=$(get_json_field brain speculative_config)
 BRAIN_ATTN=$(get_field brain attention_backend)
 BRAIN_PREFIX_CACHE=$(get_field brain enable_prefix_caching)
 BRAIN_EXTRA_ENV=$(get_extra_env_flags brain)
+# Optional core pinning. Must stay in sync with 03_vllm_servers.sh.
+BRAIN_CPUSET=$(get_field brain cpuset_cpus)
 
 # Raw CLI arguments appended to the vLLM command, space-separated.
 #
@@ -147,6 +149,7 @@ echo ">>> Starting Brain: ${BRAIN_NAME} on port ${BRAIN_PORT}"
 docker run -d --name brain \
     --gpus all --ipc host --network host \
     --restart no \
+    ${BRAIN_CPUSET:+--cpuset-cpus "${BRAIN_CPUSET}"} \
     ${BRAIN_API_KEY:+-e VLLM_API_KEY="${BRAIN_API_KEY}"} \
     ${BRAIN_ATTN:+-e VLLM_ATTENTION_BACKEND="${BRAIN_ATTN}"} \
     ${BRAIN_EXTRA_ENV} \
