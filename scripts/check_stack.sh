@@ -235,8 +235,35 @@ else
     # starts at the first brace rather than consuming the whole stream.
     OC_PROVIDERS=$(openclaw config get models.providers 2>/dev/null | sed -n '/^{/,$p' || true)
     OC_FALLBACKS=$(openclaw config get agents.defaults.models 2>/dev/null | sed -n '/^{/,$p' || true)
-    OC_AGENT=$(openclaw config get agents.defaults.model 2>/dev/null \
-        | grep -v '^[[:space:]]*$' | tail -1 | tr -d '"' | tr -d '[:space:]' || true)
+    # agents.defaults.model is a STRING in older OpenClaw and an OBJECT in
+    # newer ones:  {"primary": "<provider>/<id>", "fallbacks": [...]}
+    #
+    # `tail -1` read the string form correctly and read the object form's
+    # closing brace, so a correctly-routed stack reported
+    #     agent model : }
+    #     Provider '' is not a local provider
+    # and sent the operator to fix routing that was already right. Worse than
+    # a missed check: a confident wrong answer about the thing it exists to
+    # verify. Observed 2026-12-20 after a wizard run rewrote the key.
+    #
+    # Parse it rather than slicing lines. `openclaw config get` prints a banner
+    # before its JSON, hence starting at the first brace; the string form has
+    # no brace and falls through to the last non-empty line.
+    OC_AGENT=$(openclaw config get agents.defaults.model 2>/dev/null | python3 -c '
+import json, sys
+lines = [l for l in sys.stdin.read().splitlines() if l.strip()]
+if not lines:
+    print(""); raise SystemExit
+start = next((i for i, l in enumerate(lines) if l.lstrip().startswith("{")), None)
+if start is not None:
+    try:
+        v = json.loads("\n".join(lines[start:]))
+        print((v.get("primary") or "") if isinstance(v, dict) else v)
+        raise SystemExit
+    except json.JSONDecodeError:
+        pass
+print(lines[-1].strip().strip("\"").strip())
+' 2>/dev/null || true)
 
     if [ -z "${OC_PROVIDERS}" ]; then
         echo "  ⚠️  could not read models.providers (openclaw config get failed)"
