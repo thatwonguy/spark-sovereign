@@ -1180,7 +1180,10 @@ for line in open(os.environ['LEDGER'], encoding='utf-8'):
     try: r = json.loads(line)
     except Exception: continue
     d = r.get('decode_toks')
-    print(f\"  {r.get('name','?'):<32} {r.get('validity','?'):<8} {d if d else '—'} tok/s\")
+    # Model first: these names repeat across models, and a bare name list
+    # reads as 'this config is done' when it was done on a different model.
+    print(f\"  {r.get('model','(not recorded)'):<24} {r.get('name','?'):<28} \"
+          f\"{r.get('validity','?'):<8} {d if d else '—'} tok/s\")
 "
     else
         echo "  (none yet — run: bash scripts/benchmark.sh)"
@@ -1512,6 +1515,22 @@ cmd_matrix() {
     mkdir -p "$(dirname "${LEDGER}")"; touch "${LEDGER}"
     MATCHED=0
 
+    # Which model config/models.yml points at RIGHT NOW. The skip check below
+    # must filter on it.
+    #
+    # Config names are deliberately generic — `baseline`, `spec-mtp3`,
+    # `util-080` — and every model reuses them. Matching the ledger on name
+    # alone therefore means the first sweep after a model swap skips the entire
+    # matrix as "already measured", measures nothing, and regenerates the
+    # report from the PREVIOUS model's numbers. Observed on the v5.5 -> v6.0
+    # swap: 23 of 26 configs skipped, and the only rows written for the new
+    # model were BLOCKED and FAILED ones.
+    #
+    # render_report has keyed on (model, name, overrides) since the vault work
+    # for exactly this reason — see the LEGACY comment above it. This check had
+    # not caught up.
+    CURRENT_MODEL=$(basename "$(get_field brain local_path)" 2>/dev/null)
+
     while IFS='|' read -r NAME ENGINE OVERRIDES; do
         [ -z "${NAME}" ] && continue
         if [ -n "${ONLY}" ] && ! echo ",${ONLY}," | grep -q ",${NAME},"; then continue; fi
@@ -1522,7 +1541,8 @@ cmd_matrix() {
         # blocker. Treating them as "already measured" means pinning the SGLang
         # image and re-running silently skips the row you just enabled, and
         # reports success while measuring nothing.
-        PRIOR=$(grep "\"name\": \"${NAME}\"" "${LEDGER}" 2>/dev/null | tail -1)
+        PRIOR=$(grep "\"model\": \"${CURRENT_MODEL}\"" "${LEDGER}" 2>/dev/null \
+            | grep "\"name\": \"${NAME}\"" | tail -1)
         if [ "${REDO}" = "0" ] && [ -n "${PRIOR}" ]; then
             if echo "${PRIOR}" | grep -qE '"validity": "(BLOCKED|FAILED)"'; then
                 echo ""

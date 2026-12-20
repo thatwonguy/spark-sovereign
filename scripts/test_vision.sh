@@ -7,10 +7,10 @@
 # WHY THIS EXISTS: vision is the capability the dense-27B era was bought with,
 # and it is the one thing a text benchmark cannot tell you about. On this stack
 # it also has a hard external dependency the rest of the stack does not —
-# the image build is CUDA 13.2, so image input needs NVIDIA driver R595 or
-# newer. An older driver does not warn: text generation works perfectly and
-# only image turns fail, so a stack that looks entirely healthy can be missing
-# half of what it was chosen for.
+# the image build is CUDA 13.2, and published recipes claim image input needs
+# driver R595+. Measured working on 580.196.07, so treat that as unverified.
+# A too-old driver does not warn: text works perfectly and only image turns
+# fail, so a healthy-looking stack can be missing half of what it was for.
 #
 #   bash scripts/test_vision.sh                 # generated test image
 #   bash scripts/test_vision.sh photo.jpg       # your own image
@@ -112,8 +112,9 @@ except urllib.error.HTTPError as e:
     # 400 on a multimodal payload against a server that serves text fine is the
     # signature of a driver too old for this image's CUDA build.
     if e.code == 400:
-        print("  A 400 here usually means the driver is older than R595.")
+        print("  A 400 on a server that serves text fine points at the driver.")
         print("  Check: nvidia-smi --query-gpu=driver_version --format=csv")
+        print("  (580.196.07 is known-good here, despite recipes claiming R595+.)")
     sys.exit(1)
 except Exception as e:
     print(f"  FAIL  {type(e).__name__}: {e}")
