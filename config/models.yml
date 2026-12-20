@@ -19,21 +19,35 @@
 # -----------------------------------------------------------------------------
 # BRAIN — daily driver: coding, vision, agentic, reasoning, tool calls
 # -----------------------------------------------------------------------------
-# STATUS (2026-12-20): Qwen4-35B-A3B NVFP4, CANDIDATE — NOT YET MEASURED ON THIS
-# BOX. Flags come from published single-Spark recipes, most on this same stock
-# image. Ours alone: this exact combination, the 0.65 util, and the kernel-cache
-# path in extra_env. Measure before merging:
+# STATUS (2026-12-20): Qwen4-35B-A3B NVFP4, MEASURED ON THIS BOX.
+#   55.72 tok/s decode, 219 ms TTFT — 3 runs x 256 tokens, single stream, idle
+#   box, against docs/prompts/agentic-coding.txt. VRAM 74.6 GiB at 0.65 util,
+#   against the ~79 GiB this file projected.
+#
+# THAT IS 2.3x THE MODEL IT REPLACED, on the same prompt: the dense 27B's best
+# ever measured result was 23.85 tok/s, and that needed an external DSpark
+# drafter to get there. Against the ~17 tok/s the old config told you to expect
+# day to day, this is roughly 3x. No drafter, no sweep — first configuration
+# tried. Re-measure any time:
 #   bash scripts/benchmark.sh quick --prompt-file docs/prompts/agentic-coding.txt
 #
-# Why this model: MoE with 3B active, so a token reads a fraction of what the
-# dense 27B reads, and decode here is bandwidth-bound. Keeps image input.
+# WHY IT WORKED, so the next swap starts from the right place: decode on this
+# box is bandwidth-bound, and the only lever that has ever moved it is bytes
+# read per token (LESSONS #19 — fifteen serving configurations landed inside
+# 1% of each other). An MoE with 3B active reads a fraction of what a dense
+# 27B reads, so it beats the dense model's bandwidth ceiling outright instead
+# of clawing at it with speculation. Keeps image input.
 #
 # THREE THINGS THAT BITE ON THIS MODEL:
 #   1. reasoning_effort "medium" (also "minimal"/"max") returns HTTP 400. Only
 #      none, low, high and xhigh are accepted. Check what the client sends.
-#   2. Vision needs NVIDIA driver R595 or newer (the image is CUDA 13.2).
+#   2. Vision needs NVIDIA driver R595 or newer (the image is CUDA 13.2). An
+#      older driver fails ONLY on image turns — text serves perfectly, so the
+#      stack looks healthy. Confirm with: bash scripts/test_vision.sh
 #   3. The FIRST start compiles kernels and can outlast the watchdog's 10-minute
-#      load window. Stop spark-watchdog.timer for the first launch.
+#      load window. Set BRAIN_LOAD_GRACE_SECONDS=3600 in .env before the first
+#      launch — watchdog.sh reads it, and unlike stopping the timer there is
+#      nothing to remember to turn back on.
 #
 # Rollback: `git checkout main`, then re-run 02 and 03. 02 moves the 27B to
 # the vault rather than deleting it, so going back is a rename.
@@ -323,11 +337,17 @@ infrastructure:
 # -----------------------------------------------------------------------------
 # MEMORY MAP (128GB unified, 121.69 GiB visible to CUDA)
 # -----------------------------------------------------------------------------
-# PROJECTIONS, Brain included — replace them with real numbers from
-# check_stack.sh / nvidia-smi.
+# Brain is MEASURED (nvidia-smi, 2026-12-20). The rest are projections —
+# replace them with real numbers from check_stack.sh / nvidia-smi.
 #
-#   Qwen4-35B-A3B NVFP4 (Brain)  ~79 GiB   0.65 util: ~44 weights + n-gram, rest KV
-#   ASR / TTS                      ~4 GB   only if ever served; nothing does today
+#   Qwen4-35B-A3B NVFP4 (Brain)   74.6 GiB  MEASURED at 0.65 util
+#                                           (weights + n-gram table + KV cache)
+#   ASR / TTS                       ~4 GB   only if ever served; nothing does today
 #   SearXNG + OpenClaw + OS         ~8 GB
 #   ──────────────────────────────────────
-#   HEADROOM                      ~30 GB   keep it: the box freezes when full
+#   HEADROOM                       ~35 GB   keep it: the box freezes when full
+#
+# The measurement came in ~4 GiB UNDER the 79 GiB projection, so 0.65 is not
+# the ceiling. Before spending the difference, read LESSONS #19 and the note
+# on gpu_memory_utilization above: more KV cache buys concurrency, not
+# single-stream speed, and this box is interactive.
