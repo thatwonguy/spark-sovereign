@@ -47,8 +47,13 @@ Model is still loading. The port binds only after weights are read off NVMe
 *and* torch.compile, cudagraph capture and KV-cache profiling finish; the
 container shows `Up` for that whole window. `boot_sequence.sh` allows up to 12
 minutes before handing over to the watchdog. The current brain is
-Qwen3.8-27B-NVFP4 (`config/models.yml`), ~55 GB resident at `0.45` util. Check
-progress:
+Qwen4-35B-A3B-NVFP4 (`config/models.yml`), 74.6 GB resident at `0.65` util.
+
+**The FIRST start after a model swap is much longer than that** — it compiles
+kernels before serving, which can outlast the watchdog's 10-minute grace and
+get the container restarted mid-compile, three times, then quarantined. Set
+`BRAIN_LOAD_GRACE_SECONDS=3600` in `.env` before the first launch; the
+watchdog reads it. Check progress:
 ```bash
 docker logs brain -f
 ```
@@ -135,7 +140,7 @@ when it finishes, and `check_stack.sh` sends the header for you.
 If Brain answers, check OpenClaw's configured endpoint matches:
 - Base URL: `http://localhost:8000/v1`
 - API key: the `BRAIN_API_KEY` value in `.env`
-- Model ID: matches `served_name` in `config/models.yml` (currently `qwen38-27b`)
+- Model ID: matches `served_name` in `config/models.yml` (currently `qwen4-35b`)
 
 ---
 

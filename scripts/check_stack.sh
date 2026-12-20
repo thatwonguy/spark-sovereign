@@ -45,6 +45,33 @@ echo "── System Memory ─────────────────�
 free -h | grep -E "Mem|Swap"
 echo ""
 
+# ── Disk ──────────────────────────────────────────────────────────────────────
+# Reported here because the vault made disk a running concern rather than a
+# one-time install question: 02 never deletes weights, so /opt/model-archive
+# only grows, and the only thing that shrinks it is someone typing rm.
+echo "── Disk ────────────────────────────────────────────────────"
+CS_MODELS_DIR="${MODELS_DIR:-/opt/models}"
+CS_ARCHIVE_DIR="${ARCHIVE_DIR:-/opt/model-archive}"
+df -h "${CS_MODELS_DIR}" 2>/dev/null | awk 'NR==1 || NR==2' || true
+# EVERY assignment here ends in `|| var=`. This script runs `set -euo pipefail`,
+# under which an assignment from a failing command substitution aborts the whole
+# script — silently, with no error, taking every later section with it. du and
+# find both exit non-zero on an unreadable subdirectory, which is normal for
+# root-owned model trees. A health check must never be the thing that breaks.
+for d in "${CS_MODELS_DIR}" "${CS_ARCHIVE_DIR}"; do
+    [ -d "${d}" ] || continue
+    sz="$(du -sh "${d}" 2>/dev/null | awk 'END {print $1}')" || sz=""
+    [ -n "${sz}" ] || sz="?"
+    # -not -name '.*' to match what vault_add.sh --list counts, which iterates
+    # "${ARCHIVE_DIR}"/*/ and so skips dotted directories. Without it this said
+    # 11 where that said 10, the difference being .staging — and two tools
+    # disagreeing about one number is worse than neither reporting it.
+    n="$(find "${d}" -mindepth 1 -maxdepth 1 -type d -not -name '.*' 2>/dev/null | wc -l)" || n="?"
+    printf "  %-22s %-8s %s model dir(s)\n" "$(basename "${d}")" "${sz}" "${n}"
+done
+echo "  vault detail: bash scripts/vault_add.sh --list"
+echo ""
+
 # ── GPU ───────────────────────────────────────────────────────────────────────
 echo "── GPU / VRAM ──────────────────────────────────────────────"
 nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu \
@@ -208,8 +235,35 @@ else
     # starts at the first brace rather than consuming the whole stream.
     OC_PROVIDERS=$(openclaw config get models.providers 2>/dev/null | sed -n '/^{/,$p' || true)
     OC_FALLBACKS=$(openclaw config get agents.defaults.models 2>/dev/null | sed -n '/^{/,$p' || true)
-    OC_AGENT=$(openclaw config get agents.defaults.model 2>/dev/null \
-        | grep -v '^[[:space:]]*$' | tail -1 | tr -d '"' | tr -d '[:space:]' || true)
+    # agents.defaults.model is a STRING in older OpenClaw and an OBJECT in
+    # newer ones:  {"primary": "<provider>/<id>", "fallbacks": [...]}
+    #
+    # `tail -1` read the string form correctly and read the object form's
+    # closing brace, so a correctly-routed stack reported
+    #     agent model : }
+    #     Provider '' is not a local provider
+    # and sent the operator to fix routing that was already right. Worse than
+    # a missed check: a confident wrong answer about the thing it exists to
+    # verify. Observed 2026-12-20 after a wizard run rewrote the key.
+    #
+    # Parse it rather than slicing lines. `openclaw config get` prints a banner
+    # before its JSON, hence starting at the first brace; the string form has
+    # no brace and falls through to the last non-empty line.
+    OC_AGENT=$(openclaw config get agents.defaults.model 2>/dev/null | python3 -c '
+import json, sys
+lines = [l for l in sys.stdin.read().splitlines() if l.strip()]
+if not lines:
+    print(""); raise SystemExit
+start = next((i for i, l in enumerate(lines) if l.lstrip().startswith("{")), None)
+if start is not None:
+    try:
+        v = json.loads("\n".join(lines[start:]))
+        print((v.get("primary") or "") if isinstance(v, dict) else v)
+        raise SystemExit
+    except json.JSONDecodeError:
+        pass
+print(lines[-1].strip().strip("\"").strip())
+' 2>/dev/null || true)
 
     if [ -z "${OC_PROVIDERS}" ]; then
         echo "  ⚠️  could not read models.providers (openclaw config get failed)"
